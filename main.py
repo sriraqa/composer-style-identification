@@ -113,10 +113,20 @@ x = np.array(x, dtype=float)
 y = np.array(y)
 
 composers, counts = np.unique(y, return_counts=True)
-print(f"Loaded {len(x)} files ({skipped} skipped), {x.shape[1]} features each:")
+print(f"Loaded {len(x)} files ({skipped} skipped), {x.shape[1]} features:")
 print("  " + ", ".join(COMPOSITION_FEATURES.values()))
 for composer, count in zip(composers, counts):
     print(f"  {composer}: {count}")
+
+MIN_FILES_PER_COMPOSER = 5
+too_few = composers[counts < MIN_FILES_PER_COMPOSER]
+if len(too_few):
+    print(f"Dropping composers with fewer than {MIN_FILES_PER_COMPOSER} files: {too_few.tolist()}")
+    keep = ~np.isin(y, too_few)
+    x, y = x[keep], y[keep]
+
+# Integer labels (MLPClassifier's early stopping fails on string labels in sklearn 1.6)
+composers, y = np.unique(y, return_inverse=True)
 
 x_train, x_test, y_train, y_test = sklearn.model_selection.train_test_split(
     x, y, test_size=0.2, shuffle=True, stratify=y, random_state=0)
@@ -139,7 +149,7 @@ accuracy = np.mean(output == y_test)
 print(f"Classifier Accuracy: {accuracy}")
 
 # sklearn puts actual on rows; transpose so rows = predicted
-confusion = sklearn.metrics.confusion_matrix(y_test, output, labels=composers).T
+confusion = sklearn.metrics.confusion_matrix(y_test, output, labels=range(len(composers))).T
 
 print("Rows = predicted, columns = actual:", composers.tolist())
 print(confusion)
