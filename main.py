@@ -1,4 +1,5 @@
 from pathlib import Path
+import time
 import warnings
 
 import kagglehub
@@ -150,7 +151,8 @@ def oversample(x, y, rng):
 def evaluate(model, x, y, score, n_splits=5):
     """Train and test the model, using cross-validation and oversampling if switched on.
 
-    Returns (mean training score, mean testing score, true labels, predictions) for the test pieces.
+    Returns the mean training and testing score, the testing balanced accuracy (the measure shared by
+    all models), the training time per fit, and the true labels and predictions for the test pieces.
     """
     if CROSS_VALIDATION:
         cv = sklearn.model_selection.StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=0)
@@ -159,19 +161,32 @@ def evaluate(model, x, y, score, n_splits=5):
         splits = [sklearn.model_selection.train_test_split(
             np.arange(len(y)), test_size=0.2, shuffle=True, stratify=y, random_state=0)]
     rng = np.random.default_rng(0)
-    train_scores, test_scores, y_true, y_pred = [], [], [], []
+    train_scores, test_scores, train_balanced, balanced, fit_times, y_true, y_pred = [], [], [], [], [], [], []
     for train_idx, test_idx in splits:
         x_fit, y_fit = x[train_idx], y[train_idx]
         if OVERSAMPLING:
             x_fit, y_fit = oversample(x_fit, y_fit, rng)
         scaler = sklearn.preprocessing.StandardScaler().fit(x_fit)
+        start = time.perf_counter()
         model.fit(scaler.transform(x_fit), y_fit)
+        fit_times.append(time.perf_counter() - start)
         x_train, x_test = scaler.transform(x[train_idx]), scaler.transform(x[test_idx])
         train_scores.append(score(model, x_train, y[train_idx]))
         test_scores.append(score(model, x_test, y[test_idx]))
         y_true.append(y[test_idx])
         y_pred.append(model.predict(x_test))
-    return np.mean(train_scores), np.mean(test_scores), np.concatenate(y_true), np.concatenate(y_pred)
+        balanced.append(sklearn.metrics.balanced_accuracy_score(y_true[-1], y_pred[-1]))
+        train_balanced.append(sklearn.metrics.balanced_accuracy_score(y[train_idx], model.predict(x_train)))
+    return {
+        "train": np.mean(train_scores),
+        "test": np.mean(test_scores),
+        "train_balanced_accuracy": np.mean(train_balanced),
+        "balanced_accuracy": np.mean(balanced),
+        "balanced_accuracy_std": np.std(balanced),
+        "fit_time": np.mean(fit_times),
+        "y_true": np.concatenate(y_true),
+        "y_pred": np.concatenate(y_pred),
+    }
 
 
 # Measures: each takes a fitted model and returns one number
@@ -195,8 +210,8 @@ def cross_entropy(model, x, y):
 
 def plot_curves(position, name, param, values, results, measure, log_x=False):
     """Plot training vs testing score in subplot `position` of a 2x2 grid (lower is better)."""
-    training = [r[0] for r in results]
-    testing = [r[1] for r in results]
+    training = [r["train"] for r in results]
+    testing = [r["test"] for r in results]
     best_index = np.argmin(testing)
 
     plt.subplot(2, 2, position)
@@ -210,10 +225,42 @@ def plot_curves(position, name, param, values, results, measure, log_x=False):
     plt.grid()
 
 
-def print_results(name, param, values, results, measure):
-    print(f"\n{name} ({measure}):")
-    for value, (train, test, *_) in zip(values, results):
-        print(f"  {param} = {value}: training {train:.3f}, testing {test:.3f}")
+def best_setting(name, param, values, results):
+    """The setting with the highest testing balanced accuracy, for the comparison plot."""
+    best = max(range(len(values)), key=lambda i: results[i]["balanced_accuracy"])
+    return {"model": name, "setting": f"{param} = {values[best]}", **results[best]}
+
+
+def plot_comparison(rows, n_composers):
+    """Compare every model at its best setting: balanced accuracy and training time."""
+    names = [f"{r['model']}\n{r['setting']}" for r in rows]
+    positions = np.arange(len(rows))
+    width = 0.4
+
+    plt.figure(figsize=(14, 5))
+    plt.subplot(1, 2, 1)
+    plt.bar(positions - width / 2, [r["train_balanced_accuracy"] for r in rows], width,
+            label="Training balanced accuracy")
+    plt.bar(positions + width / 2, [r["balanced_accuracy"] for r in rows], width,
+            yerr=[r["balanced_accuracy_std"] for r in rows] if CROSS_VALIDATION else None, capsize=4,  # spread across folds
+            label="Testing balanced accuracy")
+    plt.axhline(1 / n_composers, color="black", linestyle="--", label="Chance (random guessing)")
+    best = max(rows, key=lambda r: r["balanced_accuracy"])
+    plt.title(f"Balanced accuracy by model\nBest: {best['model']}, {best['balanced_accuracy']:.3f}")
+    plt.xticks(positions, names)
+    plt.ylabel("Balanced accuracy")
+    plt.ylim(0, 1)
+    plt.legend()
+    plt.grid(axis="y")
+
+    plt.subplot(1, 2, 2)
+    plt.bar(positions, [r["fit_time"] for r in rows])
+    plt.yscale("log")
+    plt.title("Training time per fit by model")
+    plt.xticks(positions, names)
+    plt.ylabel("Seconds (log scale)")
+    plt.grid(axis="y")
+    plt.tight_layout()
 
 
 def regression(x, y):
@@ -221,8 +268,8 @@ def regression(x, y):
     values = [0.001, 0.01, 0.1, 1, 10, 100]
     results = [evaluate(sklearn.linear_model.LogisticRegression(C=c, max_iter=5000), x, y, rmse)
                 for c in values]
-    print_results("Logistic regression", "C", values, results, "RMSE")
     plot_curves(1, "Logistic regression", "C", values, results, "RMSE", log_x=True)
+    return best_setting("Logistic regression", "C", values, results)
 
 
 def decision_tree(x, y):
@@ -230,8 +277,8 @@ def decision_tree(x, y):
     results = [evaluate(sklearn.tree.DecisionTreeClassifier(max_depth=d, random_state=0),
                 x, y, misclassification_error)
                 for d in values]
-    print_results("Decision tree", "max_depth", values, results, "misclassification error")
     plot_curves(2, "Decision tree", "max_depth", values, results, "misclassification error")
+    return best_setting("Decision tree", "max_depth", values, results)
 
 
 def make_mlp(hidden_units=32):
@@ -247,16 +294,17 @@ def make_mlp(hidden_units=32):
 def neural_network(x, y, composers):
     values = [0, 8, 16, 32, 64, 128]  # hidden units
     results = [evaluate(make_mlp(h), x, y, rmse) for h in values]
-    print_results("Neural network", "hidden units", values, results, "RMSE")
     plot_curves(3, "Neural network", "hidden units", values, results, "RMSE")
+    best = best_setting("Neural network", "hidden units", values, results)
 
-    train, test, y_true, y_pred = evaluate(make_mlp(), x, y, accuracy)
-    print(f"\nNeural network, 32 hidden units (accuracy): training {train:.3f}, testing {test:.3f}")
-    print(f"  Balanced accuracy: {sklearn.metrics.balanced_accuracy_score(y_true, y_pred):.3f}")
+    r = evaluate(make_mlp(), x, y, accuracy)
+    print(f"\nNeural network, 32 hidden units (accuracy): training {r['train']:.3f}, testing {r['test']:.3f}")
+    print(f"  Balanced accuracy: {r['balanced_accuracy']:.3f}")
     # sklearn puts actual on rows; transpose so rows = predicted
-    confusion = sklearn.metrics.confusion_matrix(y_true, y_pred, labels=range(len(composers))).T
+    confusion = sklearn.metrics.confusion_matrix(r["y_true"], r["y_pred"], labels=range(len(composers))).T
     print("  Rows = predicted, columns = actual:", composers.tolist())
     print(confusion)
+    return best
 
 
 def gradient_boosting(x, y, max_depth=3, learning_rate=0.1):
@@ -265,9 +313,8 @@ def gradient_boosting(x, y, max_depth=3, learning_rate=0.1):
                     n_estimators=n, max_depth=max_depth, learning_rate=learning_rate, random_state=0),
                     x, y, cross_entropy)
                 for n in values]
-    print_results("Gradient boosting", "n_estimators", values, results,
-                    f"cross-entropy, max_depth={max_depth}, learning_rate={learning_rate}")
     plot_curves(4, "Gradient boosting", "n_estimators", values, results, "cross-entropy")
+    return best_setting("Gradient boosting", "n_estimators", values, results)
 
 
 if __name__ == "__main__":
@@ -276,9 +323,12 @@ if __name__ == "__main__":
     x, y, composers = load_dataset(path)
 
     plt.figure(figsize=(13, 9))
-    regression(x, y)
-    decision_tree(x, y)
-    neural_network(x, y, composers)
-    gradient_boosting(x, y)
+    best = [
+        regression(x, y),
+        decision_tree(x, y),
+        neural_network(x, y, composers),
+        gradient_boosting(x, y),
+    ]
     plt.tight_layout()
+    plot_comparison(best, len(composers))
     plt.show()
