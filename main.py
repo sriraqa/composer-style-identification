@@ -194,12 +194,12 @@ def cross_entropy(model, x, y):
 
 
 def plot_curves(position, name, param, values, results, measure, log_x=False):
-    """Plot training vs testing score in subplot `position` of a 1x3 grid (lower is better)."""
+    """Plot training vs testing score in subplot `position` of a 2x2 grid (lower is better)."""
     training = [r[0] for r in results]
     testing = [r[1] for r in results]
     best_index = np.argmin(testing)
 
-    plt.subplot(1, 3, position)
+    plt.subplot(2, 2, position)
     plot = plt.semilogx if log_x else plt.plot
     plot(values, training, label=f"Training {measure}")
     plot(values, testing, label=f"Testing {measure}")
@@ -220,7 +220,7 @@ def regression(x, y):
     """Logistic regression (regression for classes). Smaller C = stronger regularization = smoother."""
     values = [0.001, 0.01, 0.1, 1, 10, 100]
     results = [evaluate(sklearn.linear_model.LogisticRegression(C=c, max_iter=5000), x, y, rmse)
-               for c in values]
+                for c in values]
     print_results("Logistic regression", "C", values, results, "RMSE")
     plot_curves(1, "Logistic regression", "C", values, results, "RMSE", log_x=True)
 
@@ -234,15 +234,24 @@ def decision_tree(x, y):
     plot_curves(2, "Decision tree", "max_depth", values, results, "misclassification error")
 
 
-def neural_network(x, y, composers):
-    mlp = sklearn.neural_network.MLPClassifier(hidden_layer_sizes=(),
+def make_mlp(hidden_units=32):
+    """hidden_units = 0 means no hidden layer."""
+    return sklearn.neural_network.MLPClassifier(hidden_layer_sizes=(hidden_units,) if hidden_units else (),
                                                 activation='relu', # rectified linear
                                                 learning_rate_init=1e-2, # learning rate
                                                 max_iter=1000, # number of iterations
                                                 early_stopping=not OVERSAMPLING, # stop training if validation data gets worse (off with oversampling: copies would leak into it)
                                                 random_state=0) # random number seed for initialization
-    train, test, y_true, y_pred = evaluate(mlp, x, y, accuracy)
-    print(f"\nNeural network (accuracy): training {train:.3f}, testing {test:.3f}")
+
+
+def neural_network(x, y, composers):
+    values = [0, 8, 16, 32, 64, 128]  # hidden units
+    results = [evaluate(make_mlp(h), x, y, rmse) for h in values]
+    print_results("Neural network", "hidden units", values, results, "RMSE")
+    plot_curves(3, "Neural network", "hidden units", values, results, "RMSE")
+
+    train, test, y_true, y_pred = evaluate(make_mlp(), x, y, accuracy)
+    print(f"\nNeural network, 32 hidden units (accuracy): training {train:.3f}, testing {test:.3f}")
     print(f"  Balanced accuracy: {sklearn.metrics.balanced_accuracy_score(y_true, y_pred):.3f}")
     # sklearn puts actual on rows; transpose so rows = predicted
     confusion = sklearn.metrics.confusion_matrix(y_true, y_pred, labels=range(len(composers))).T
@@ -253,12 +262,12 @@ def neural_network(x, y, composers):
 def gradient_boosting(x, y, max_depth=3, learning_rate=0.1):
     values = [10, 25, 50, 100, 200]  # number of trees
     results = [evaluate(sklearn.ensemble.GradientBoostingClassifier(
-                   n_estimators=n, max_depth=max_depth, learning_rate=learning_rate, random_state=0),
-                   x, y, cross_entropy)
-               for n in values]
+                    n_estimators=n, max_depth=max_depth, learning_rate=learning_rate, random_state=0),
+                    x, y, cross_entropy)
+                for n in values]
     print_results("Gradient boosting", "n_estimators", values, results,
-                  f"cross-entropy, max_depth={max_depth}, learning_rate={learning_rate}")
-    plot_curves(3, "Gradient boosting", "n_estimators", values, results, "cross-entropy")
+                    f"cross-entropy, max_depth={max_depth}, learning_rate={learning_rate}")
+    plot_curves(4, "Gradient boosting", "n_estimators", values, results, "cross-entropy")
 
 
 if __name__ == "__main__":
@@ -266,7 +275,7 @@ if __name__ == "__main__":
     print("Path to dataset files:", path)
     x, y, composers = load_dataset(path)
 
-    plt.figure(figsize=(18, 5))
+    plt.figure(figsize=(13, 9))
     regression(x, y)
     decision_tree(x, y)
     neural_network(x, y, composers)
