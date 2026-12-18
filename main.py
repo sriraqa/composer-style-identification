@@ -112,6 +112,12 @@ for mid_file in mid_files:
 x = np.array(x, dtype=float)
 y = np.array(y)
 
+# Remove duplicates: pieces with identical features are the same music saved twice
+_, first = np.unique(x.round(6), axis=0, return_index=True)
+first = np.sort(first)
+print(f"Removed {len(x) - len(first)} duplicate files")
+x, y = x[first], y[first]
+
 composers, counts = np.unique(y, return_counts=True)
 print(f"Loaded {len(x)} files ({skipped} skipped), {x.shape[1]} features:")
 print("  " + ", ".join(COMPOSITION_FEATURES.values()))
@@ -128,28 +134,41 @@ if len(too_few):
 # Integer labels (MLPClassifier's early stopping fails on string labels in sklearn 1.6)
 composers, y = np.unique(y, return_inverse=True)
 
-x_train, x_test, y_train, y_test = sklearn.model_selection.train_test_split(
-    x, y, test_size=0.2, shuffle=True, stratify=y, random_state=0)
-scaler = sklearn.preprocessing.StandardScaler().fit(x_train)
-x_train = scaler.transform(x_train)
-x_test = scaler.transform(x_test)
-
 mlp = sklearn.neural_network.MLPClassifier(hidden_layer_sizes=(),
                                             activation='relu', # rectified linear
                                             learning_rate_init=1e-2, # learning rate
                                             max_iter=1000, # number of iterations
-                                            early_stopping=True, # stop training if validation data gets worse
+                                            early_stopping=False, # off: oversampled copies would leak into its validation set
                                             random_state=0) # random number seed for initialization
 
-mlp.fit(x_train, y_train)
-output = mlp.predict(x_test)
+cv = sklearn.model_selection.StratifiedKFold(n_splits=5, shuffle=True, random_state=0)
+rng = np.random.default_rng(0)
+accuracies, balanced_accuracies = [], []
+confusion = np.zeros((len(composers), len(composers)), dtype=int)
 
-accuracy = np.mean(output == y_test)
+for fold, (train_idx, test_idx) in enumerate(cv.split(x, y), start=1):
+    x_train, y_train = x[train_idx], y[train_idx]
+    x_test, y_test = x[test_idx], y[test_idx]
 
-print(f"Classifier Accuracy: {accuracy}")
+    # Oversample the training fold only: repeat random pieces from each composer until it has as many as the largest composer
+    n_max = np.bincount(y_train).max()
+    idx = np.concatenate([
+        np.concatenate([members, rng.choice(members, n_max - len(members))])
+        for members in (np.where(y_train == c)[0] for c in np.unique(y_train))
+    ])
+    x_train, y_train = x_train[idx], y_train[idx]
 
-# sklearn puts actual on rows; transpose so rows = predicted
-confusion = sklearn.metrics.confusion_matrix(y_test, output, labels=range(len(composers))).T
+    scaler = sklearn.preprocessing.StandardScaler().fit(x_train)
+    mlp.fit(scaler.transform(x_train), y_train)
+    output = mlp.predict(scaler.transform(x_test))
 
-print("Rows = predicted, columns = actual:", composers.tolist())
+    accuracies.append(np.mean(output == y_test))
+    balanced_accuracies.append(sklearn.metrics.balanced_accuracy_score(y_test, output))
+    # sklearn puts actual on rows; transpose so rows = predicted
+    confusion += sklearn.metrics.confusion_matrix(y_test, output, labels=range(len(composers))).T
+    print(f"Fold {fold}: accuracy {accuracies[-1]:.3f}, balanced accuracy {balanced_accuracies[-1]:.3f}")
+
+print(f"Accuracy: {np.mean(accuracies):.3f} ± {np.std(accuracies):.3f}")
+print(f"Balanced accuracy: {np.mean(balanced_accuracies):.3f} ± {np.std(balanced_accuracies):.3f}")
+print("Rows = predicted, columns = actual (all folds):", composers.tolist())
 print(confusion)
