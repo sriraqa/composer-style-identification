@@ -12,7 +12,6 @@ import sklearn.metrics
 import sklearn.model_selection
 import sklearn.neural_network
 import sklearn.preprocessing
-import sklearn.tree
 
 # Switches: set to True to turn each step back on
 REMOVE_DUPLICATES = True
@@ -263,18 +262,25 @@ def plot_comparison(rows, n_composers):
     plt.tight_layout()
 
 
+def logistic_regression(alpha):
+    """scikit-learn 1.10 replaced C with alpha (C = 1 / alpha); older versions only have C."""
+    try:
+        return sklearn.linear_model.LogisticRegression(alpha=alpha, max_iter=5000)
+    except TypeError:
+        return sklearn.linear_model.LogisticRegression(C=1 / alpha, max_iter=5000)
+
+
 def regression(x, y):
-    """Logistic regression (regression for classes). Smaller C = stronger regularization = smoother."""
+    """Logistic regression (regression for classes). Larger alpha = stronger regularization = smoother."""
     values = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100]
-    results = [evaluate(sklearn.linear_model.LogisticRegression(C=c, max_iter=5000), x, y, rmse)
-                for c in values]
-    plot_curves(1, "Logistic regression", "C", values, results, "RMSE", log_x=True)
-    return best_setting("Logistic regression", "C", values, results)
+    results = [evaluate(logistic_regression(a), x, y, rmse) for a in values]
+    plot_curves(1, "Logistic regression", "alpha", values, results, "RMSE", log_x=True)
+    return best_setting("Logistic regression", "alpha", values, results)
 
 
 def decision_tree(x, y):
     leaf_values = [1, 2, 5, 10, 20]
-    results = [evaluate(sklearn.ensemble.RandomForestClassifier(n_estimators=300, min_samples_leaf=d, class_weight='balanced'),
+    results = [evaluate(sklearn.ensemble.RandomForestClassifier(n_estimators=300, min_samples_leaf=d, class_weight='balanced', random_state=0),
                 x, y, misclassification_error)
                 for d in leaf_values]
     plot_curves(2, "Decision tree", "leaf_size", leaf_values, results, "misclassification error")
