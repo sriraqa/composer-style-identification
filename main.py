@@ -6,6 +6,7 @@ import kagglehub
 import matplotlib.pyplot as plt
 import numpy as np
 import pretty_midi
+import sklearn.base
 import sklearn.ensemble
 import sklearn.linear_model
 import sklearn.metrics
@@ -17,6 +18,9 @@ import sklearn.preprocessing
 REMOVE_DUPLICATES = True
 CROSS_VALIDATION = True
 OVERSAMPLING = True
+
+# Every experiment is repeated with seeds 0, 1, ..., N_TRIALS - 1; results are the mean and standard deviation across trials
+N_TRIALS = 5
 
 COMPOSITION_FEATURES = {
     'chord_rate':   'chord rate',
@@ -148,18 +152,36 @@ def oversample(x, y, rng):
 
 
 def evaluate(model, x, y, score, n_splits=5):
-    """Train and test the model, using cross-validation and oversampling if switched on.
+    """Run N_TRIALS trials of the model, each with its own random seed.
 
-    Returns the mean training and testing score, the testing balanced accuracy (the measure shared by
-    all models), the training time per fit, and the true labels and predictions for the test pieces.
+    Returns the mean and standard deviation across trials of the training and testing score and the
+    training and testing balanced accuracy (the measure shared by all models), the training time per
+    fit, and the true labels and predictions for the test pieces of every trial.
     """
+    trials = [run_trial(model, x, y, score, seed, n_splits) for seed in range(N_TRIALS)]
+    result = {}
+    for key in ("train", "test", "train_balanced_accuracy", "balanced_accuracy"):
+        values = [t[key] for t in trials]
+        result[key] = np.mean(values)
+        result[f"{key}_std"] = np.std(values, ddof=1) if N_TRIALS > 1 else 0.0
+    result["fit_time"] = np.mean([t["fit_time"] for t in trials])
+    result["y_true"] = np.concatenate([t["y_true"] for t in trials])
+    result["y_pred"] = np.concatenate([t["y_pred"] for t in trials])
+    return result
+
+
+def run_trial(model, x, y, score, seed, n_splits):
+    """One trial: train and test the model, using cross-validation and oversampling if switched on."""
+    model = sklearn.base.clone(model)  # fresh, unfitted copy
+    if "random_state" in model.get_params():
+        model.set_params(random_state=seed)
     if CROSS_VALIDATION:
-        cv = sklearn.model_selection.StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=0)
+        cv = sklearn.model_selection.StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=seed)
         splits = cv.split(x, y)
     else:
         splits = [sklearn.model_selection.train_test_split(
-            np.arange(len(y)), test_size=0.2, shuffle=True, stratify=y, random_state=0)]
-    rng = np.random.default_rng(0)
+            np.arange(len(y)), test_size=0.2, shuffle=True, stratify=y, random_state=seed)]
+    rng = np.random.default_rng(seed)
     train_scores, test_scores, train_balanced, balanced, fit_times, y_true, y_pred = [], [], [], [], [], [], []
     for train_idx, test_idx in splits:
         x_fit, y_fit = x[train_idx], y[train_idx]
@@ -181,7 +203,6 @@ def evaluate(model, x, y, score, n_splits=5):
         "test": np.mean(test_scores),
         "train_balanced_accuracy": np.mean(train_balanced),
         "balanced_accuracy": np.mean(balanced),
-        "balanced_accuracy_std": np.std(balanced),
         "fit_time": np.mean(fit_times),
         "y_true": np.concatenate(y_true),
         "y_pred": np.concatenate(y_pred),
@@ -208,16 +229,28 @@ def cross_entropy(model, x, y):
 
 
 def plot_curves(position, name, param, values, results, measure, log_x=False):
-    """Plot training vs testing score in subplot `position` of a 2x2 grid (lower is better)."""
+    """Plot training vs testing score in subplot `position` of a 2x2 grid (lower is better).
+
+    Points are the mean over N_TRIALS trials; error bars are one standard deviation across trials.
+    """
     training = [r["train"] for r in results]
     testing = [r["test"] for r in results]
     best_index = np.argmin(testing)
 
+    print(f"\n{name} ({measure}, mean ± SD over {N_TRIALS} trials):")
+    for v, r in zip(values, results):
+        print(f"  {param} = {v}: training {r['train']:.3f} ± {r['train_std']:.3f}, "
+              f"testing {r['test']:.3f} ± {r['test_std']:.3f}")
+
     plt.subplot(2, 2, position)
-    plot = plt.semilogx if log_x else plt.plot
-    plot(values, training, label=f"Training {measure}")
-    plot(values, testing, label=f"Testing {measure}")
-    plt.title(f"{name}\nBest {param} = {values[best_index]}, Best {measure}: {testing[best_index]:.3f}")
+    plt.errorbar(values, training, yerr=[r["train_std"] for r in results], capsize=3,
+                 label=f"Training {measure}")
+    plt.errorbar(values, testing, yerr=[r["test_std"] for r in results], capsize=3,
+                 label=f"Testing {measure}")
+    if log_x:
+        plt.xscale("log")
+    plt.title(f"{name}\nBest {param} = {values[best_index]}, Best {measure}: "
+              f"{testing[best_index]:.3f} ± {results[best_index]['test_std']:.3f}")
     plt.xlabel(param)
     plt.ylabel(measure)
     plt.legend()
@@ -238,18 +271,22 @@ def plot_comparison(rows, n_composers):
 
     plt.figure(figsize=(14, 5))
     plt.subplot(1, 2, 1)
+    # Error bars: one standard deviation across the N_TRIALS trials
     plt.bar(positions - width / 2, [r["train_balanced_accuracy"] for r in rows], width,
+            yerr=[r["train_balanced_accuracy_std"] for r in rows], capsize=4,
             label="Training balanced accuracy")
     plt.bar(positions + width / 2, [r["balanced_accuracy"] for r in rows], width,
-            yerr=[r["balanced_accuracy_std"] for r in rows] if CROSS_VALIDATION else None, capsize=4,  # spread across folds
+            yerr=[r["balanced_accuracy_std"] for r in rows], capsize=4,
             label="Testing balanced accuracy")
     plt.axhline(1 / n_composers, color="black", linestyle="--", label="Chance (random guessing)")
     best = max(rows, key=lambda r: r["balanced_accuracy"])
-    plt.title(f"Balanced accuracy by model\nBest: {best['model']}, {best['balanced_accuracy']:.3f}")
+    plt.title(f"Balanced accuracy by model (mean ± SD over {N_TRIALS} trials)\n"
+              f"Best: {best['model']}, {best['balanced_accuracy']:.3f} ± {best['balanced_accuracy_std']:.3f}")
     plt.xticks(positions, names)
     plt.ylabel("Balanced accuracy")
-    plt.ylim(0, 1)
-    plt.legend()
+    plt.ylim(0, 1.2)  # headroom so the legend sits above the bars
+    plt.yticks(np.arange(0, 1.01, 0.2))
+    plt.legend(loc="upper center", ncol=3, fontsize=8.5)
     plt.grid(axis="y")
 
     plt.subplot(1, 2, 2)
@@ -265,26 +302,27 @@ def plot_comparison(rows, n_composers):
 def logistic_regression(alpha):
     """scikit-learn 1.10 replaced C with alpha (C = 1 / alpha); older versions only have C."""
     try:
-        return sklearn.linear_model.LogisticRegression(alpha=alpha, max_iter=5000)
+        return sklearn.linear_model.LogisticRegression(alpha=alpha, max_iter=1000)
     except TypeError:
-        return sklearn.linear_model.LogisticRegression(C=1 / alpha, max_iter=5000)
+        return sklearn.linear_model.LogisticRegression(C=1 / alpha, max_iter=1000)
 
 
 def regression(x, y):
     """Logistic regression (regression for classes). Larger alpha = stronger regularization = smoother."""
-    values = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100]
+    values = [0.01, 0.1, 1, 10, 100, 1000]
     results = [evaluate(logistic_regression(a), x, y, rmse) for a in values]
     plot_curves(1, "Logistic regression", "alpha", values, results, "RMSE", log_x=True)
     return best_setting("Logistic regression", "alpha", values, results)
 
 
 def decision_tree(x, y):
+    """Random forest: the average of 300 balanced decision trees, varying the minimum leaf size."""
     leaf_values = [1, 2, 5, 10, 20]
-    results = [evaluate(sklearn.ensemble.RandomForestClassifier(n_estimators=300, min_samples_leaf=d, class_weight='balanced', random_state=0),
+    results = [evaluate(sklearn.ensemble.RandomForestClassifier(n_estimators=300, min_samples_leaf=d, class_weight='balanced'),
                 x, y, misclassification_error)
                 for d in leaf_values]
-    plot_curves(2, "Decision tree", "leaf_size", leaf_values, results, "misclassification error")
-    return best_setting("Decision tree", "leaf_size", leaf_values, results)
+    plot_curves(2, "Random forest", "leaf_size", leaf_values, results, "misclassification error")
+    return best_setting("Random forest", "leaf_size", leaf_values, results)
 
 
 def make_mlp(hidden_units=64, alpha=1.0):
@@ -293,34 +331,32 @@ def make_mlp(hidden_units=64, alpha=1.0):
                                                 activation='relu', # rectified linear
                                                 learning_rate_init=0.001, # learning rate
                                                 max_iter=1000, # number of iterations
-                                                early_stopping=not OVERSAMPLING, # stop training if validation data gets worse (off with oversampling: copies would leak into it)
-                                                alpha=alpha, # L2 regularization
-                                                random_state=0) # random number seed for initialization
+                                                early_stopping=False, # no early stopping (with oversampling, copies would leak into its validation data)
+                                                alpha=alpha) # L2 regularization
 
 
 def neural_network(x, y, composers):
+    """64 hidden units, varying alpha (L2 regularization)."""
     values = [0.0001, 0.001, 0.01, 0.1, 1, 10]  # alpha
     results = [evaluate(make_mlp(alpha=a), x, y, rmse) for a in values]
     plot_curves(3, "Neural network", "alpha", values, results, "RMSE", log_x=True)
+    best = best_setting("Neural network", "alpha", values, results)
 
-    # The chosen model (make_mlp's defaults) is reported and used in the comparison plot
-    mlp = make_mlp()
-    hidden_units = mlp.hidden_layer_sizes[0] if mlp.hidden_layer_sizes else 0
-    setting = f"{hidden_units} hidden units, alpha = {mlp.alpha}"
-    r = evaluate(mlp, x, y, accuracy)
-    print(f"\nNeural network, {setting} (accuracy): training {r['train']:.3f}, testing {r['test']:.3f}")
-    print(f"  Balanced accuracy: {r['balanced_accuracy']:.3f}")
+    # Confusion matrix of the best setting (the one in the comparison plot)
+    print(f"\nNeural network, {best['setting']} (balanced accuracy, mean ± SD over {N_TRIALS} trials): "
+          f"training {best['train_balanced_accuracy']:.3f} ± {best['train_balanced_accuracy_std']:.3f}, "
+          f"testing {best['balanced_accuracy']:.3f} ± {best['balanced_accuracy_std']:.3f}")
     # sklearn puts actual on rows; transpose so rows = predicted
-    confusion = sklearn.metrics.confusion_matrix(r["y_true"], r["y_pred"], labels=range(len(composers))).T
-    print("  Rows = predicted, columns = actual:", composers.tolist())
+    confusion = sklearn.metrics.confusion_matrix(best["y_true"], best["y_pred"], labels=range(len(composers))).T
+    print(f"  Rows = predicted, columns = actual, summed over {N_TRIALS} trials:", composers.tolist())
     print(confusion)
-    return {"model": "Neural network", "setting": setting, **r}
+    return best
 
 
 def gradient_boosting(x, y, max_depth=3, learning_rate=0.1):
     values = [10, 25, 50, 100, 200]  # number of trees
     results = [evaluate(sklearn.ensemble.GradientBoostingClassifier(
-                    n_estimators=n, max_depth=max_depth, learning_rate=learning_rate, random_state=0),
+                    n_estimators=n, max_depth=max_depth, learning_rate=learning_rate),
                     x, y, cross_entropy)
                 for n in values]
     plot_curves(4, "Gradient boosting", "n_estimators", values, results, "cross-entropy")
