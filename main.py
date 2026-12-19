@@ -233,7 +233,7 @@ def best_setting(name, param, values, results):
 
 def plot_comparison(rows, n_composers):
     """Compare every model at its best setting: balanced accuracy and training time."""
-    names = [f"{r['model']}\n{r['setting']}" for r in rows]
+    names = [f"{r['model']}\n{r['setting'].replace(', ', chr(10))}" for r in rows]  # one setting per line
     positions = np.arange(len(rows))
     width = 0.4
 
@@ -265,7 +265,7 @@ def plot_comparison(rows, n_composers):
 
 def regression(x, y):
     """Logistic regression (regression for classes). Smaller C = stronger regularization = smoother."""
-    values = [0.001, 0.01, 0.1, 1, 10, 100]
+    values = [0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1, 3, 10, 30, 100]
     results = [evaluate(sklearn.linear_model.LogisticRegression(C=c, max_iter=5000), x, y, rmse)
                 for c in values]
     plot_curves(1, "Logistic regression", "C", values, results, "RMSE", log_x=True)
@@ -281,30 +281,34 @@ def decision_tree(x, y):
     return best_setting("Decision tree", "leaf_size", leaf_values, results)
 
 
-def make_mlp(hidden_units=32):
-    """hidden_units = 0 means no hidden layer."""
+def make_mlp(hidden_units=64, alpha=1.0):
+    """hidden_units = 0 means no hidden layer. alpha = L2 regularization strength."""
     return sklearn.neural_network.MLPClassifier(hidden_layer_sizes=(hidden_units,) if hidden_units else (),
                                                 activation='relu', # rectified linear
-                                                learning_rate_init=1e-2, # learning rate
+                                                learning_rate_init=0.001, # learning rate
                                                 max_iter=1000, # number of iterations
                                                 early_stopping=not OVERSAMPLING, # stop training if validation data gets worse (off with oversampling: copies would leak into it)
+                                                alpha=alpha, # L2 regularization
                                                 random_state=0) # random number seed for initialization
 
 
 def neural_network(x, y, composers):
-    values = [0, 8, 16, 32, 64, 128]  # hidden units
-    results = [evaluate(make_mlp(h), x, y, rmse) for h in values]
-    plot_curves(3, "Neural network", "hidden units", values, results, "RMSE")
-    best = best_setting("Neural network", "hidden units", values, results)
+    values = [0.0001, 0.001, 0.01, 0.1, 1, 10]  # alpha
+    results = [evaluate(make_mlp(alpha=a), x, y, rmse) for a in values]
+    plot_curves(3, "Neural network", "alpha", values, results, "RMSE", log_x=True)
 
-    r = evaluate(make_mlp(), x, y, accuracy)
-    print(f"\nNeural network, 32 hidden units (accuracy): training {r['train']:.3f}, testing {r['test']:.3f}")
+    # The chosen model (make_mlp's defaults) is reported and used in the comparison plot
+    mlp = make_mlp()
+    hidden_units = mlp.hidden_layer_sizes[0] if mlp.hidden_layer_sizes else 0
+    setting = f"{hidden_units} hidden units, alpha = {mlp.alpha}"
+    r = evaluate(mlp, x, y, accuracy)
+    print(f"\nNeural network, {setting} (accuracy): training {r['train']:.3f}, testing {r['test']:.3f}")
     print(f"  Balanced accuracy: {r['balanced_accuracy']:.3f}")
     # sklearn puts actual on rows; transpose so rows = predicted
     confusion = sklearn.metrics.confusion_matrix(r["y_true"], r["y_pred"], labels=range(len(composers))).T
     print("  Rows = predicted, columns = actual:", composers.tolist())
     print(confusion)
-    return best
+    return {"model": "Neural network", "setting": setting, **r}
 
 
 def gradient_boosting(x, y, max_depth=3, learning_rate=0.1):
