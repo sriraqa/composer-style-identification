@@ -273,12 +273,12 @@ def regression(x, y):
 
 
 def decision_tree(x, y):
-    values = list(range(1, 16))
-    results = [evaluate(sklearn.tree.DecisionTreeClassifier(max_depth=d, random_state=0),
+    leaf_values = [1, 2, 5, 10, 20]
+    results = [evaluate(sklearn.ensemble.RandomForestClassifier(n_estimators=300, min_samples_leaf=d, class_weight='balanced'),
                 x, y, misclassification_error)
-                for d in values]
-    plot_curves(2, "Decision tree", "max_depth", values, results, "misclassification error")
-    return best_setting("Decision tree", "max_depth", values, results)
+                for d in leaf_values]
+    plot_curves(2, "Decision tree", "leaf_size", leaf_values, results, "misclassification error")
+    return best_setting("Decision tree", "leaf_size", leaf_values, results)
 
 
 def make_mlp(hidden_units=32):
