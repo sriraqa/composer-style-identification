@@ -263,6 +263,31 @@ def best_setting(name, param, values, results):
     return {"model": name, "setting": f"{param} = {values[best]}", **results[best]}
 
 
+def print_analysis(row, composers):
+    """Balanced accuracy, per-composer precision/recall, confusion matrix and most common mistakes."""
+    n = len(composers)
+    labels = list(range(n))
+    print(f"\n{'=' * 80}\n{row['model']}, {row['setting']}")
+    print(f"Balanced accuracy (mean ± SD over {N_TRIALS} trials): "
+          f"training {row['train_balanced_accuracy']:.3f} ± {row['train_balanced_accuracy_std']:.3f}, "
+          f"testing {row['balanced_accuracy']:.3f} ± {row['balanced_accuracy_std']:.3f}")
+
+    confusion = sklearn.metrics.confusion_matrix(row["y_true"], row["y_pred"], labels=labels).T
+    print(f"Confusion matrix, rows = predicted, columns = actual, summed over {N_TRIALS} trials:")
+    print(composers.tolist())
+    with np.printoptions(linewidth=250):
+        print(confusion)
+
+    # Most common mistakes: (actual -> predicted), as a share of that composer's test pieces
+    actual_totals = confusion.sum(axis=0)
+    mistakes = [(confusion[p, a], a, p) for a in range(n) for p in range(n) if a != p and confusion[p, a] > 0]
+    mistakes.sort(reverse=True)
+    print("\nTop 10 confusions (actual -> predicted):")
+    for count, a, p in mistakes[:10]:
+        print(f"  {composers[a]} -> {composers[p]}: {count} "
+              f"({count / actual_totals[a]:.0%} of {composers[a]})")
+
+
 def plot_comparison(rows, n_composers):
     """Compare every model at its best setting: balanced accuracy and training time."""
     names = [f"{r['model']}\n{r['setting'].replace(', ', chr(10))}" for r in rows]  # one setting per line
@@ -340,23 +365,15 @@ def neural_network(x, y, composers):
     values = [0.0001, 0.001, 0.01, 0.1, 1, 10]  # alpha
     results = [evaluate(make_mlp(alpha=a), x, y, rmse) for a in values]
     plot_curves(3, "Neural network", "alpha", values, results, "RMSE", log_x=True)
-    best = best_setting("Neural network", "alpha", values, results)
-
-    # Confusion matrix of the best setting (the one in the comparison plot)
-    print(f"\nNeural network, {best['setting']} (balanced accuracy, mean ± SD over {N_TRIALS} trials): "
-          f"training {best['train_balanced_accuracy']:.3f} ± {best['train_balanced_accuracy_std']:.3f}, "
-          f"testing {best['balanced_accuracy']:.3f} ± {best['balanced_accuracy_std']:.3f}")
-    # sklearn puts actual on rows; transpose so rows = predicted
-    confusion = sklearn.metrics.confusion_matrix(best["y_true"], best["y_pred"], labels=range(len(composers))).T
-    print(f"  Rows = predicted, columns = actual, summed over {N_TRIALS} trials:", composers.tolist())
-    print(confusion)
-    return best
+    return best_setting("Neural network", "alpha", values, results)
 
 
-def gradient_boosting(x, y, max_depth=3, learning_rate=0.1):
-    values = [10, 25, 50, 100, 200]  # number of trees
+def gradient_boosting(x, y, max_depth=2, learning_rate=0.05, subsample=0.7, max_features=2, min_samples_leaf=40):
+    values = [5, 10, 15, 25, 50, 100, 150, 200] # number of trees
     results = [evaluate(sklearn.ensemble.GradientBoostingClassifier(
-                    n_estimators=n, max_depth=max_depth, learning_rate=learning_rate),
+                    n_estimators=n, max_depth=max_depth, learning_rate=learning_rate,
+                    subsample=subsample, max_features=max_features,
+                    min_samples_leaf=min_samples_leaf),
                     x, y, cross_entropy)
                 for n in values]
     plot_curves(4, "Gradient boosting", "n_estimators", values, results, "cross-entropy")
@@ -373,8 +390,11 @@ if __name__ == "__main__":
         regression(x, y),
         decision_tree(x, y),
         neural_network(x, y, composers),
-        gradient_boosting(x, y),
+        gradient_boosting(x, y, max_depth=2, learning_rate=0.05,
+                          subsample=0.7, max_features=2, min_samples_leaf=40),
     ]
     plt.tight_layout()
+    for row in best:
+        print_analysis(row, composers)
     plot_comparison(best, len(composers))
     plt.show()
